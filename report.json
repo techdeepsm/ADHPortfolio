@@ -1,0 +1,114 @@
+[
+  {
+    "name": "01-home",
+    "url": "/",
+    "theme": "dark",
+    "height": 844,
+    "errors": []
+  },
+  {
+    "name": "01-home-full",
+    "url": "/",
+    "theme": "dark",
+    "height": 2400,
+    "errors": []
+  },
+  {
+    "name": "02-accounts",
+    "url": "/accounts",
+    "theme": "dark",
+    "height": 844,
+    "errors": []
+  },
+  {
+    "name": "03-strategies",
+    "url": "/strategies",
+    "theme": "dark",
+    "height": 844,
+    "errors": []
+  },
+  {
+    "name": "04-trades",
+    "url": "/trades",
+    "theme": "dark",
+    "height": 844,
+    "errors": []
+  },
+  {
+    "name": "05-analytics",
+    "url": "/analytics",
+    "theme": "dark",
+    "height": 844,
+    "errors": []
+  },
+  {
+    "name": "05-analytics-full",
+    "url": "/analytics",
+    "theme": "dark",
+    "height": 2400,
+    "errors": []
+  },
+  {
+    "name": "06-account",
+    "url": "/account/SampleBroker-Live%3A9001001",
+    "theme": "dark",
+    "height": 844,
+    "errors": []
+  },
+  {
+    "name": "07-strategy",
+    "url": "/strategy/aztec%3AS1",
+    "theme": "dark",
+    "height": 844,
+    "errors": []
+  },
+  {
+    "name": "07-strategy-full",
+    "url": "/strategy/aztec%3AS1",
+    "theme": "dark",
+    "height": 2400,
+    "errors": []
+  },
+  {
+    "name": "08-trade",
+    "url": "/trade/SampleBroker-Demo%3A9001002%7C500000",
+    "theme": "dark",
+    "height": 844,
+    "errors": []
+  },
+  {
+    "name": "09-system",
+    "url": "/system",
+    "theme": "dark",
+    "height": 844,
+    "errors": []
+  },
+  {
+    "name": "10-settings",
+    "url": "/settings",
+    "theme": "dark",
+    "height": 844,
+    "errors": []
+  },
+  {
+    "name": "11-connect",
+    "url": "/connect",
+    "theme": "dark",
+    "height": 844,
+    "errors": []
+  },
+  {
+    "name": "12-home-light",
+    "url": "/",
+    "theme": "light",
+    "height": 844,
+    "errors": []
+  },
+  {
+    "name": "13-trades-light",
+    "url": "/trades",
+    "theme": "light",
+    "height": 844,
+    "errors": []
+  }
+]
