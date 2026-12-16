@@ -1,0 +1,3 @@
+- `smoke.mjs`: renders every screen with sample data in Node (no browser needed).
+- `peek.mjs <Page> [ExportName]`: prints a screen's text, for a quick look.
+- `check-live-shape.mjs <rows.json>`: runs database rows (as JSON) through the app's model.

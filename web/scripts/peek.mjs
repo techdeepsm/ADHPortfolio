@@ -1,0 +1,17 @@
+import { createServer } from 'vite';
+globalThis.location = { hash: '#/', search: '?demo', origin: 'http://localhost' };
+globalThis.localStorage = { getItem: (k) => (k === 'adh.period' ? '30d' : null), setItem: () => {} };
+globalThis.document = { visibilityState: 'visible' };
+const vite = await createServer({ root: '/home/user/adh-web', server: { middlewareMode: true }, appType: 'custom', logLevel: 'error' });
+const React = await import('react');
+const { renderToString } = await import('react-dom/server');
+const { AppStateProvider } = await vite.ssrLoadModule('/src/lib/AppState.jsx');
+const { buildModel } = await vite.ssrLoadModule('/src/lib/data/normalize.js');
+const { demoRaw } = await vite.ssrLoadModule('/src/lib/data/demo.js');
+const page = process.argv[2];
+const mod = await vite.ssrLoadModule(`/src/pages/${page}.jsx`);
+const comp = mod.default || mod[process.argv[3]];
+const model = buildModel(demoRaw());
+const html = renderToString(React.createElement(AppStateProvider, { data: { model } }, React.createElement(comp, { query: {}, id: model.strategies[0].id })));
+console.log(html.replace(/<svg[\s\S]*?<\/svg>/g, '[chart]').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').slice(0, 1800));
+await vite.close();

@@ -1,0 +1,12 @@
+node_modules/
+dist/
+__pycache__/
+*.pyc
+.env
+.env.local
+collector/config.json
+collector/service_key.txt
+collector/strategies_map.json
+collector/state/
+collector/outbox/
+collector/logs/
