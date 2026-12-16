@@ -13,7 +13,7 @@ accounts, strategies, trades and performance in one place. View-only. Plan: "ADH
 ## Order to go live
 1. On each VPS: `pip install MetaTrader5`, then run `collector/INSPECT.bat`. It sends nothing; it lists the terminals, accounts and magic numbers it finds.
 2. Fill `collector/strategies_map.json` with your strategy names and magic numbers, put the service key in `collector/service_key.txt` (it never goes in the website), and start `START_COLLECTOR.bat`.
-3. Follow "Switch to live data" in `web/README.md`: add your login, put yourself on the access list, add the publishable key.
+3. Phone app: follow `docs/GO-LIVE.md` (step by step for Supabase, each VPS and the phone)
 4. Later, if you want it online: deploy `web/` (for example to Vercel).
 
 Nothing here changes Aztec Control, the Neuralith dashboard, the EAs, routing files or any existing Supabase project.
