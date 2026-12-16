@@ -55,8 +55,8 @@ MT5 terminals on the VPS ──> collector (Python, read-only) ──> Supabase 
 
 ## C. Phone
 10. Install the Android app from the `android-latest` release on GitHub.
-11. In the app, tap the yellow sample-data banner (or Settings > Connect live data), enter the project address
-    and the **publishable** key, then sign in with the email and password from step 2.
+11. Open the app. It is already connected to adh-portfolio-hub (the project address and publishable key are built
+    in), so it goes straight to sign-in. Sign in with the email and password from step 2.
 12. The first time, the app says you have no access yet and shows your user id with a copy button. Add that id to
     the access list in the Supabase SQL editor:
     ```sql
