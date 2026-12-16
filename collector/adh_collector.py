@@ -1,4 +1,4 @@
-"""ADH Portfolio Hub collector (v0.1.0, 16 Dec 2026).
+"""ADH Portfolio Hub collector (v0.2.0, 16 Dec 2026).
 
 Runs on each VPS. READ-ONLY: it reads MT5 account data through the MetaTrader5 Python
 package and reads the Aztec / Neuralith status files. It never sends, changes or closes an
@@ -8,7 +8,8 @@ What it reads goes to the ADH Portfolio Hub database (Supabase) over HTTPS.
 Usage (from this folder):
   python adh_collector.py --inspect      show terminals and status files found; sends nothing
   python adh_collector.py --dry-run      collect once, write what would be sent to outbox\\
-  python adh_collector.py                run every few seconds (START_COLLECTOR.bat)
+  python adh_collector.py                run all the time (START_COLLECTOR.bat): live figures about
+                                         every second while the app is open, trades within seconds
 """
 import argparse
 import datetime as dt
@@ -18,14 +19,16 @@ import logging
 import logging.handlers
 import os
 import re
+import queue
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 HERE = os.path.dirname(os.path.abspath(__file__))
 UTC = dt.timezone.utc
 log = logging.getLogger("adh")
@@ -50,6 +53,13 @@ DEFAULTS = {
     "strategy_map_file": "strategies_map.json",
     "magic_ranges": {"aztec": [77000, 77999], "neuralith": [880000, 979999]},
     "max_payload_bytes": 32768,
+    "live": True,                                 # keep one reader per terminal open and send live figures
+    "live_seconds": 1,                            # how often account figures and positions are read
+    "live_only_when_viewed": True,                # send live figures only while someone has the app open
+    "viewer_window_seconds": 90,
+    "viewer_check_seconds": 10,
+    "live_keepalive_seconds": 10,                 # resend unchanged figures this often, so the app knows we are alive
+    "terminal_scan_seconds": 30,
 }
 
 
@@ -187,6 +197,113 @@ def run_worker(path, since_server, offset_hint, first_days=120, timeout=60):
         return json.loads(line)
     except ValueError:
         return {"terminal_path": path, "ok": False, "error": (r.stderr or r.stdout)[-400:]}
+
+
+POS_KEYS = ("ticket", "time", "type", "magic", "symbol", "volume", "price_open", "price_current",
+            "sl", "tp", "swap", "profit", "comment")
+ACC_KEYS = ("login", "server", "company", "name", "currency", "leverage", "balance", "equity",
+            "margin", "margin_free", "profit", "trade_mode")
+DEAL_KEYS = ("ticket", "order", "position_id", "time", "time_msc", "type", "entry", "magic", "symbol",
+             "volume", "price", "commission", "swap", "fee", "profit", "sl", "tp", "reason", "comment")
+
+
+def stream_worker(path, since_server, offset_hint, first_days, live_s, full_s):
+    """Stay attached to one running terminal and print one JSON line per read. Read-only calls only.
+
+    "live" lines (every live_s): account figures and open positions.
+    "full" lines (every full_s, and at once when a position opens, closes or changes size): the same
+    plus new deals and the server clock. Exits if the terminal goes away; the main process restarts it.
+    """
+    import MetaTrader5 as mt5
+
+    def emit(o):
+        sys.stdout.write(json.dumps(o, default=str) + "\n")
+        sys.stdout.flush()
+
+    if not mt5.initialize(path=path, timeout=15000):
+        emit({"kind": "error", "terminal_path": path, "error": "initialize failed: %s" % (mt5.last_error(),)})
+        return 3
+    off, since, last_full, last_sig = offset_hint, since_server, 0.0, None
+    try:
+        while True:
+            t0 = time.time()
+            ai = mt5.account_info()
+            if ai is None:
+                emit({"kind": "error", "terminal_path": path, "error": "no account (terminal closed or logged out?)"})
+                return 4
+            ti = mt5.terminal_info()
+            msg = {"terminal_path": path, "ok": True, "ts": t0,
+                   "account": {k: getattr(ai, k, None) for k in ACC_KEYS},
+                   "terminal": {"connected": bool(getattr(ti, "connected", False)),
+                                "trade_allowed": bool(getattr(ti, "trade_allowed", False))},
+                   "positions": [{k: getattr(p, k, None) for k in POS_KEYS} for p in (mt5.positions_get() or [])]}
+            sig = sorted((p["ticket"], p["volume"]) for p in msg["positions"])
+            if (last_sig is not None and sig != last_sig) or t0 - last_full >= full_s:
+                newest = 0
+                for s in (mt5.symbols_get() or []):
+                    if getattr(s, "visible", False):
+                        t = mt5.symbol_info_tick(s.name)
+                        if t is not None and t.time > newest:
+                            newest = t.time
+                off = estimate_offset(newest, time.time(), off)
+                now_server = int(time.time() + off * 3600)
+                frm = int(since) if since else now_server - int(first_days) * 86400
+                deals = mt5.history_deals_get(frm, now_server + 2 * 86400) or []
+                msg["deals"] = [{k: getattr(d, k, None) for k in DEAL_KEYS} for d in deals]
+                msg["server_offset_h"] = off
+                msg["kind"] = "full"
+                if msg["deals"]:
+                    since = max(since or 0, max(d["time"] for d in msg["deals"]) - 3 * 86400)
+                last_full = t0
+            else:
+                msg["kind"] = "live"
+            emit(msg)
+            last_sig = sig
+            time.sleep(max(0.05, live_s - (time.time() - t0)))
+    except (BrokenPipeError, OSError):
+        return 0      # the main process went away
+    finally:
+        mt5.shutdown()
+
+
+class Feed:
+    """One stream_worker process and the lines it has printed."""
+
+    def __init__(self, cfg, path, since, offset):
+        self.path = path
+        self.started = time.time()
+        self.fulls = queue.Queue()
+        self.live = None
+        self.last_error = ""
+        cmd = [sys.executable, os.path.abspath(__file__), "--stream", path, "--since", str(since or 0),
+               "--offset", str(offset), "--days", str(cfg["history_days_first_run"]),
+               "--live-seconds", str(cfg["live_seconds"]), "--full-seconds", str(cfg["interval_seconds"])]
+        self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                     text=True, bufsize=1, encoding="utf-8", errors="replace")
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        for line in self.proc.stdout:
+            try:
+                m = json.loads(line)
+            except ValueError:
+                self.last_error = (self.last_error + line)[-400:]
+                continue
+            if m.get("kind") in ("live", "full"):
+                self.live = m
+            if m.get("kind") in ("full", "error"):
+                self.fulls.put(m)
+
+    def alive(self):
+        return self.proc.poll() is None
+
+    def stop(self):
+        if self.alive():
+            self.proc.terminate()
+            try:
+                self.proc.wait(5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
 
 
 # ----------------------------------------------------------------- status files (read-only)
@@ -332,8 +449,8 @@ class Supa:
         for attempt in range(3):
             try:
                 with urllib.request.urlopen(req, timeout=30) as r:
-                    r.read()
-                return
+                    raw = r.read()
+                return json.loads(raw) if method == "GET" and raw else None
             except urllib.error.HTTPError as e:
                 msg = e.read()[:300].decode("utf-8", "replace")
                 if e.code < 500:
@@ -351,6 +468,11 @@ class Supa:
         for i in range(0, len(rows), chunk):
             self._req("POST", q, rows[i:i + chunk], prefer)
 
+    def get(self, table, filters):
+        if self.dry_run:
+            return []
+        return self._req("GET", "/rest/v1/%s?%s" % (table, urllib.parse.urlencode(filters, safe="().,:")))
+
     def delete(self, table, filters):
         self._req("DELETE", "/rest/v1/%s?%s" % (table, urllib.parse.urlencode(filters, safe="().,")), None, "return=minimal")
 
@@ -367,7 +489,7 @@ def server_to_utc(t_server, offset_h):
 MODE = {0: "demo", 1: "contest", 2: "real"}
 
 
-def cycle(cfg, supa, state, terms, snapshot_due):
+def push_host_and_strategies(cfg, supa, state):
     supa.upsert("vps_hosts", [{"id": cfg["vps_id"], "name": cfg.get("vps_name") or cfg["vps_id"],
                                "collector_version": VERSION, "last_seen": now_iso()}], "id")
     strat = load_strategy_rows(cfg)
@@ -376,68 +498,193 @@ def cycle(cfg, supa, state, terms, snapshot_due):
         if named:   # a placeholder "Magic N" row gives way once the real name is known
             supa.delete("strategies", {"key": "like.magic-*", "magic": "in.(%s)" % ",".join(map(str, named))})
         supa.upsert("strategies", strat, "id", ignore=True)
-    known_magic = {s["magic"] for s in strat if s["magic"] is not None} | set(state.get("magics_sent", []))
+    return {s["magic"] for s in strat if s["magic"] is not None} | set(state.get("magics_sent", []))
+
+
+def account_id(a):
+    return "%s:%s" % (a["server"], a["login"])
+
+
+def position_row(acc_id, p, off):
+    return {"account_id": acc_id, "ticket": p["ticket"], "symbol": p["symbol"], "type": p["type"],
+            "volume": p["volume"], "price_open": p["price_open"], "price_current": p["price_current"],
+            "sl": p["sl"], "tp": p["tp"], "swap": p["swap"], "profit": p["profit"], "magic": p["magic"],
+            "comment": p["comment"] or None, "time_utc": server_to_utc(p["time"], off)}
+
+
+def apply_result(cfg, supa, state, path, r, known_magic, snapshot_due, sent_deals=None):
+    """Write one terminal's full read. Returns how many deals were new (0 if unknown)."""
+    a, off = r["account"], r["server_offset_h"]
+    acc_id = account_id(a)
+    prev = state.setdefault("terminals", {}).get(path, {})
+    supa.upsert("accounts", [{
+        "id": acc_id, "login": str(a["login"]), "server": a["server"], "broker": a["company"],
+        "name": a["name"], "currency": a["currency"], "leverage": a["leverage"],
+        "balance": a["balance"], "equity": a["equity"], "margin": a["margin"], "free_margin": a["margin_free"],
+        "floating": a["profit"], "detected_mode": MODE.get(a["trade_mode"], "unknown"),
+        "server_gmt_offset_h": off, "vps_id": cfg["vps_id"], "terminal_path": path,
+        "connected": r["terminal"]["connected"], "trade_allowed": r["terminal"]["trade_allowed"],
+        "updated_at": now_iso()}], "id")
+    # strategies first seen by magic number
+    new = []
+    for m in {d["magic"] for d in r["deals"] if d["type"] in (0, 1)} | {p["magic"] for p in r["positions"]}:
+        if m is None or m in known_magic:
+            continue
+        sysid = system_for_magic(cfg, m)
+        new.append({"id": "%s:magic-%d" % (sysid, m), "system_id": sysid, "key": "magic-%d" % m,
+                    "name": "Manual trades" if m == 0 else "Magic %d" % m, "magic": m})
+        known_magic.add(m)
+    if new:
+        supa.upsert("strategies", new, "id", ignore=True)
+    seen = None if sent_deals is None else sent_deals.setdefault(acc_id, set())
+    todo = [d for d in r["deals"] if seen is None or d["ticket"] not in seen]
+    deals = [{
+        "account_id": acc_id, "ticket": d["ticket"], "order_ticket": d["order"], "position_id": d["position_id"],
+        "time_utc": server_to_utc((d["time_msc"] or d["time"] * 1000) / 1000.0, off), "time_server": d["time"],
+        "type": d["type"], "entry": d["entry"], "magic": d["magic"], "symbol": d["symbol"] or None,
+        "volume": d["volume"], "price": d["price"], "commission": d["commission"] or 0, "swap": d["swap"] or 0,
+        "fee": d["fee"] or 0, "profit": d["profit"] or 0, "sl": d.get("sl"), "tp": d.get("tp"),
+        "reason": d["reason"], "comment": d["comment"] or None} for d in todo]
+    supa.upsert("deals", deals, "account_id,ticket")
+    pos = [dict(position_row(acc_id, p, off), updated_at=now_iso()) for p in r["positions"]]
+    keep = ",".join(str(p["ticket"]) for p in pos)
+    flt = {"account_id": "eq." + acc_id}
+    if keep:
+        flt["ticket"] = "not.in.(%s)" % keep
+    supa.delete("open_positions", flt)
+    supa.upsert("open_positions", pos, "account_id,ticket")
+    if snapshot_due:
+        ts = dt.datetime.now(UTC).replace(second=0, microsecond=0).isoformat()
+        supa.upsert("account_snapshots", [{"account_id": acc_id, "ts": ts, "balance": a["balance"],
+                                           "equity": a["equity"], "margin": a["margin"], "floating": a["profit"]}],
+                    "account_id,ts")
+    # only move the window forward once everything above was accepted
+    newest = max([d["time"] for d in r["deals"]] or [prev.get("since_server") or 0])
+    state["terminals"][path] = {"since_server": max(0, newest - 3 * 86400), "offset": off, "account": acc_id}
+    if seen is not None:
+        fresh = len(todo) if seen else 0          # the first read after a start is not "new"
+        seen.update(d["ticket"] for d in todo)
+        return fresh
+    return 0
+
+
+def cycle(cfg, supa, state, terms, snapshot_due):
+    """One pass with short-lived readers (used by --once and --dry-run, and when live is off)."""
+    known_magic = push_host_and_strategies(cfg, supa, state)
     results = []
     for path in terms:
-        akey_guess = state.setdefault("terminals", {}).get(path, {})
-        r = run_worker(path, akey_guess.get("since_server"), akey_guess.get("offset", cfg["default_server_gmt_offset_h"]),
+        prev = state.setdefault("terminals", {}).get(path, {})
+        r = run_worker(path, prev.get("since_server"), prev.get("offset", cfg["default_server_gmt_offset_h"]),
                        cfg["history_days_first_run"])
         results.append(r)
         if not r.get("ok"):
             log.warning("terminal %s: %s", path, r.get("error"))
             continue
-        a, off = r["account"], r["server_offset_h"]
-        acc_id = "%s:%s" % (a["server"], a["login"])
-        supa.upsert("accounts", [{
-            "id": acc_id, "login": str(a["login"]), "server": a["server"], "broker": a["company"],
-            "name": a["name"], "currency": a["currency"], "leverage": a["leverage"],
-            "balance": a["balance"], "equity": a["equity"], "margin": a["margin"], "free_margin": a["margin_free"],
-            "floating": a["profit"], "detected_mode": MODE.get(a["trade_mode"], "unknown"),
-            "server_gmt_offset_h": off, "vps_id": cfg["vps_id"], "terminal_path": path,
-            "connected": r["terminal"]["connected"], "trade_allowed": r["terminal"]["trade_allowed"],
-            "updated_at": now_iso()}], "id")
-        # strategies first seen by magic number
-        new = []
-        for m in {d["magic"] for d in r["deals"] if d["type"] in (0, 1)} | {p["magic"] for p in r["positions"]}:
-            if m is None or m in known_magic:
-                continue
-            sysid = system_for_magic(cfg, m)
-            new.append({"id": "%s:magic-%d" % (sysid, m), "system_id": sysid, "key": "magic-%d" % m,
-                        "name": "Manual trades" if m == 0 else "Magic %d" % m, "magic": m})
-            known_magic.add(m)
-        if new:
-            supa.upsert("strategies", new, "id", ignore=True)
-        deals = [{
-            "account_id": acc_id, "ticket": d["ticket"], "order_ticket": d["order"], "position_id": d["position_id"],
-            "time_utc": server_to_utc((d["time_msc"] or d["time"] * 1000) / 1000.0, off), "time_server": d["time"],
-            "type": d["type"], "entry": d["entry"], "magic": d["magic"], "symbol": d["symbol"] or None,
-            "volume": d["volume"], "price": d["price"], "commission": d["commission"] or 0, "swap": d["swap"] or 0,
-            "fee": d["fee"] or 0, "profit": d["profit"] or 0, "sl": d.get("sl"), "tp": d.get("tp"),
-            "reason": d["reason"], "comment": d["comment"] or None} for d in r["deals"]]
-        supa.upsert("deals", deals, "account_id,ticket")
-        pos = [{
-            "account_id": acc_id, "ticket": p["ticket"], "symbol": p["symbol"], "type": p["type"], "volume": p["volume"],
-            "price_open": p["price_open"], "price_current": p["price_current"], "sl": p["sl"], "tp": p["tp"],
-            "swap": p["swap"], "profit": p["profit"], "magic": p["magic"], "comment": p["comment"] or None,
-            "time_utc": server_to_utc(p["time"], off), "updated_at": now_iso()} for p in r["positions"]]
-        keep = ",".join(str(p["ticket"]) for p in pos)
-        flt = {"account_id": "eq." + acc_id}
-        if keep:
-            flt["ticket"] = "not.in.(%s)" % keep
-        supa.delete("open_positions", flt)
-        supa.upsert("open_positions", pos, "account_id,ticket")
-        if snapshot_due:
-            ts = dt.datetime.now(UTC).replace(second=0, microsecond=0).isoformat()
-            supa.upsert("account_snapshots", [{"account_id": acc_id, "ts": ts, "balance": a["balance"],
-                                               "equity": a["equity"], "margin": a["margin"], "floating": a["profit"]}],
-                        "account_id,ts")
-        # only move the window forward once everything above was accepted
-        newest = max([d["time"] for d in r["deals"]] or [akey_guess.get("since_server") or 0])
-        state["terminals"][path] = {"since_server": max(0, newest - 3 * 86400), "offset": off, "account": acc_id}
+        apply_result(cfg, supa, state, path, r, known_magic, snapshot_due)
     state["magics_sent"] = sorted(m for m in known_magic if m is not None)
     hb = collect_heartbeats(cfg)
     supa.upsert("heartbeats", hb, "source")
     return results, hb
+
+
+# ----------------------------------------------------------------- live mode
+def someone_watching(cfg, supa):
+    if not cfg["live_only_when_viewed"]:
+        return True
+    since = (dt.datetime.now(UTC) - dt.timedelta(seconds=cfg["viewer_window_seconds"])).strftime("%Y-%m-%dT%H:%M:%SZ")
+    rows = supa.get("app_viewers", {"select": "user_id", "seen_at": "gte." + since, "limit": "1"})
+    return bool(rows)
+
+
+def live_payload(cfg, state, feeds, deals_rev):
+    accounts, positions = [], []
+    for path, f in sorted(feeds.items()):
+        m = f.live
+        if not m or not f.alive():
+            continue
+        a = m["account"]
+        acc_id = account_id(a)
+        off = m.get("server_offset_h", state.get("terminals", {}).get(path, {}).get("offset",
+                                                                                   cfg["default_server_gmt_offset_h"]))
+        accounts.append({"id": acc_id, "balance": a["balance"], "equity": a["equity"], "margin": a["margin"],
+                         "free_margin": a["margin_free"], "floating": a["profit"], "currency": a["currency"],
+                         "connected": m["terminal"]["connected"], "trade_allowed": m["terminal"]["trade_allowed"],
+                         "read_at": dt.datetime.fromtimestamp(m["ts"], UTC).isoformat()})
+        positions += [position_row(acc_id, p, off) for p in m["positions"]]
+    return {"v": 1, "vps_id": cfg["vps_id"], "deals_rev": deals_rev, "accounts": accounts, "positions": positions}
+
+
+def run_live(cfg, supa, state, stop_after=None):
+    """Main loop with one long-lived reader per terminal (two programs never attach to one terminal)."""
+    feeds, sent_deals, snap_at = {}, {}, {}
+    known_magic = set()
+    deals_rev = int(time.time())          # any change tells the app to reload trades
+    last_scan = last_static = last_viewer_check = last_live = 0.0
+    watching, last_sent = False, None
+    t_start = time.time()
+    try:
+        while stop_after is None or time.time() - t_start < stop_after:
+            t0 = time.time()
+            try:
+                scan_due = t0 - last_scan >= cfg["terminal_scan_seconds"]
+                if scan_due or any(not f.alive() for f in feeds.values()):
+                    wanted = set(terminals_to_read(cfg)) if scan_due else set(feeds)
+                    if scan_due:
+                        last_scan = t0
+                    for path in list(feeds):
+                        f = feeds[path]
+                        # a reader that stopped is restarted after 20 s (terminal closed, logged out, ...)
+                        if path not in wanted or (not f.alive() and t0 - f.started > 20):
+                            if not f.alive():
+                                log.warning("terminal %s: reader stopped %s", path, f.last_error.strip()[-200:])
+                            f.stop()
+                            del feeds[path]
+                    for path in sorted(wanted - set(feeds)):
+                        prev = state.setdefault("terminals", {}).get(path, {})
+                        feeds[path] = Feed(cfg, path, prev.get("since_server"),
+                                           prev.get("offset", cfg["default_server_gmt_offset_h"]))
+                        log.info("reading %s", path)
+                if t0 - last_static >= cfg["interval_seconds"]:
+                    known_magic |= push_host_and_strategies(cfg, supa, state)
+                    hb = collect_heartbeats(cfg)
+                    supa.upsert("heartbeats", hb, "source")
+                    state["magics_sent"] = sorted(m for m in known_magic if m is not None)
+                    save_state(state)
+                    last_static = t0
+                for path, f in list(feeds.items()):
+                    while True:
+                        try:
+                            m = f.fulls.get_nowait()
+                        except queue.Empty:
+                            break
+                        if m.get("kind") == "error":
+                            log.warning("terminal %s: %s", path, m.get("error"))
+                            continue
+                        acc = account_id(m["account"])
+                        due = t0 - snap_at.get(acc, 0) >= cfg["snapshot_seconds"]
+                        if apply_result(cfg, supa, state, path, m, known_magic, due, sent_deals):
+                            deals_rev += 1
+                        if due:
+                            snap_at[acc] = t0
+                if t0 - last_viewer_check >= cfg["viewer_check_seconds"]:
+                    was, watching = watching, someone_watching(cfg, supa)
+                    last_viewer_check = t0
+                    if watching != was:
+                        log.info("app %s: live figures %s", "open" if watching else "closed",
+                                 "on" if watching else "paused")
+                if watching:
+                    p = live_payload(cfg, state, feeds, deals_rev)
+                    if p != last_sent or t0 - last_live >= cfg["live_keepalive_seconds"]:
+                        supa.upsert("live_state", [{"vps_id": cfg["vps_id"], "payload": p, "updated_at": now_iso()}],
+                                    "vps_id")
+                        last_sent, last_live = p, t0
+            except Exception as e:  # keep running; nothing here can affect trading
+                log.error("live loop: %s", e)
+            time.sleep(max(0.2, cfg["live_seconds"] - (time.time() - t0)))
+    finally:
+        for f in feeds.values():
+            f.stop()
+        save_state(state)
 
 
 # ----------------------------------------------------------------- inspect
@@ -490,9 +737,15 @@ def main():
     ap.add_argument("--since", type=int, default=0)
     ap.add_argument("--offset", type=float, default=2)
     ap.add_argument("--days", type=int, default=120)
+    ap.add_argument("--stream")
+    ap.add_argument("--live-seconds", type=float, default=1)
+    ap.add_argument("--full-seconds", type=float, default=15)
+    ap.add_argument("--run-for", type=float, default=None, help=argparse.SUPPRESS)   # tests
     a = ap.parse_args()
     if a.worker:
         return worker(a.worker, a.since, a.offset, a.days)
+    if a.stream:
+        return stream_worker(a.stream, a.since, a.offset, a.days, a.live_seconds, a.full_seconds)
     cfg = load_config(a.config)
     if a.inspect:
         return inspect(cfg)
@@ -504,6 +757,9 @@ def main():
     supa = Supa(cfg["supabase_url"], key, dry_run=a.dry_run)
     state = load_state()
     log.info("ADH collector %s started on %s%s", VERSION, cfg["vps_id"], " (dry run)" if a.dry_run else "")
+    if cfg["live"] and not (a.once or a.dry_run):
+        run_live(cfg, supa, state, a.run_for)
+        return 0
     last_snap = 0
     while True:
         t0 = time.time()

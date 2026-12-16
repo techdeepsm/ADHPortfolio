@@ -30,3 +30,31 @@ echo "--- heartbeats:"; $P -c "select source, system_id, login, magic, payload f
 echo "--- snapshots:"; $P -c "select count(*) from account_snapshots"
 echo "--- dry run:"; rm -rf $W/outbox; python3 $W/adh_collector.py --dry-run >/dev/null 2>&1; wc -l < $W/outbox/requests.jsonl
 echo "--- inspect:"; python3 $W/adh_collector.py --inspect | head -20
+
+echo "=== live mode ==="
+$P -f $ROOT/supabase/migrations/0002_private_access_check.sql >/dev/null 2>&1
+$P -f $ROOT/supabase/migrations/0004_live.sql >/dev/null 2>&1
+U=11111111-1111-1111-1111-111111111111
+$P -c "insert into auth.users values ('$U') on conflict do nothing; insert into public.app_users values ('$U') on conflict do nothing; delete from public.app_viewers; delete from public.live_state"
+python3 $ROOT/tests/mock_rest.py 54400 $W/rest.log & MP=$!; sleep 1
+export FAKE_MT5_STATE=$W/fake_state.json; echo '{}' > $FAKE_MT5_STATE
+python3 - "$W/config.json" <<'PY'
+import json,sys; p=sys.argv[1]; c=json.load(open(p)); c.update(interval_seconds=15, viewer_check_seconds=1, terminal_scan_seconds=5); json.dump(c,open(p,"w"))
+PY
+python3 $W/adh_collector.py --run-for 14 > $W/live.out 2>&1 & CP=$!
+sleep 3
+echo "--- nobody watching after 3 s (expect 0 live rows):"; $P -c "select count(*) from live_state"
+$P -c "set role authenticated; set request.jwt.claim.sub='$U'; select public.touch_viewer();" >/dev/null
+sleep 3
+echo "--- watching (expect 1 open position, account equity):"; $P -c "select jsonb_array_length(payload->'positions'), payload->'accounts'->0->>'equity', payload->>'deals_rev' from live_state"
+R1=$($P -c "select payload->>'deals_rev' from live_state")
+echo '{"closed": true}' > $FAKE_MT5_STATE; T0=$(date +%s.%N)
+for i in $(seq 1 40); do N=$($P -c "select jsonb_array_length(payload->'positions') from live_state"); [ "$N" = 0 ] && break; sleep 0.1; done
+echo "--- after close: positions in live=$N, seconds=$(python3 -c "import time;print(round(time.time()-$T0,1))")"
+echo "--- deals_rev changed: $R1 -> $($P -c "select payload->>'deals_rev' from live_state")"
+echo "--- closing deal stored:"; $P -c "select ticket, profit from deals where ticket=6"
+echo "--- open_positions rows:"; $P -c "select count(*) from open_positions"
+wait $CP; kill $MP
+echo "--- live REST errors:"; grep -v '"err": null' $W/rest.log || echo none
+echo "--- collector log tail:"; tail -4 $W/live.out
+echo "--- no reader left running:"; pgrep -f -- "--stream" || echo none

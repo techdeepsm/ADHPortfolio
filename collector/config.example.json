@@ -9,5 +9,17 @@
   "terminals": "auto",
   "default_server_gmt_offset_h": 2,
   "registries": [],
-  "magic_ranges": {"aztec": [77000, 77999], "neuralith": [880000, 979999]}
+  "magic_ranges": {
+    "aztec": [
+      77000,
+      77999
+    ],
+    "neuralith": [
+      880000,
+      979999
+    ]
+  },
+  "live": true,
+  "live_seconds": 1,
+  "live_only_when_viewed": true
 }

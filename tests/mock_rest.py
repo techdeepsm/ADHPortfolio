@@ -21,6 +21,17 @@ class H(BaseHTTPRequestHandler):
              % (table, ",".join(cols), ",".join(cols), table, lit(json.dumps(rows)), conf, upd))
         code, out = sql(q); LOG.write(json.dumps({"m": "POST", "t": table, "n": len(rows), "err": out if code else None}) + "\n"); LOG.flush()
         self.reply(201 if code == 0 else 400, out)
+    def do_GET(self):
+        u = urllib.parse.urlparse(self.path); table = u.path.split("/")[-1]
+        conds, sel, lim = ["true"], "*", ""
+        for k, v in urllib.parse.parse_qsl(u.query):
+            if k == "select": sel = v
+            elif k == "limit": lim = " limit %d" % int(v)
+            elif v.startswith("gte."): conds.append("%s >= %s" % (k, lit(v[4:])))
+            elif v.startswith("eq."): conds.append("%s = %s" % (k, lit(v[3:])))
+        code, out = sql("select coalesce(json_agg(t), '[]') from (select %s from public.%s where %s%s) t" % (sel, table, " and ".join(conds), lim))
+        LOG.write(json.dumps({"m": "GET", "t": table, "err": out if code else None}) + "\n"); LOG.flush()
+        self.reply(200 if code == 0 else 400, out)
     def do_DELETE(self):
         u = urllib.parse.urlparse(self.path); table = u.path.split("/")[-1]
         conds = []

@@ -10,7 +10,7 @@ import { isRealMoney, PERIODS, PERIOD_NAMES } from '../../lib/derive.js';
 import { healthSummary } from '../../lib/health.js';
 import { money, pct, tradeDay, toneOf, pf, time } from '../../lib/format.js';
 import { radius, space, systemColor, toneColor, SYSTEM_NAMES, useTheme } from '../../ui/theme.js';
-import { Card, Chips, IconButton, Pnl, PnlPill, SampleBanner, Screen, SectionHeader, StatGrid, T, Empty, Status } from '../../ui/kit.js';
+import { Card, Chips, IconButton, Pnl, PnlPill, SampleBanner, Screen, LiveBadge, SectionHeader, StatGrid, T, Empty, Status } from '../../ui/kit.js';
 import { AreaChart } from '../../ui/charts.js';
 import { ListCard, PositionRow, TradeRow } from '../../ui/rows.js';
 import { Divider } from '../../ui/kit.js';
@@ -74,6 +74,7 @@ export default function Home() {
     >
       {v.mode === 'sample' ? <SampleBanner onPress={() => router.push('/connect')} /> : null}
 
+      <LiveBadge mode={v.mode} info={v.liveInfo} />
       <Chips options={sysOptions} value={system} onChange={(x) => settings.update({ system: x })} style={{ marginBottom: space.m }} />
 
       <LinearGradient colors={[c.heroA, c.heroB]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}

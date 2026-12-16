@@ -1,4 +1,5 @@
 // Small building blocks shared by every screen.
+import { useEffect, useState } from 'react';
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -258,5 +259,30 @@ export function SampleBanner({ onPress }) {
       <T v="sub" color={c.warn} style={{ marginLeft: 8, flex: 1, fontWeight: '600' }}>Sample data. Tap to connect your live accounts.</T>
       <Ionicons name="chevron-forward" size={16} color={c.warn} />
     </Pressable>
+  );
+}
+
+// "Live · 2s ago": whether real-time figures are arriving. Redraws every second.
+export function LiveBadge({ mode, info, style }) {
+  const c = useTheme();
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    if (mode !== 'live') return undefined;
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [mode]);
+  if (mode !== 'live' || !info || info.status === 'off') return null;
+  const age = info.at ? Math.max(0, Math.round((now - info.at.getTime()) / 1000)) : null;
+  let col = c.text3;
+  let label = 'Connecting to live updates';
+  if (info.status === 'error') { col = c.warn; label = 'Live updates unavailable, refreshing every 30 s'; }
+  else if (info.status === 'paused') { label = 'Live updates paused'; }
+  else if (info.status === 'connected' && age !== null && age <= 15) { col = c.pos; label = `Live · ${age < 2 ? 'now' : `${age}s ago`}`; }
+  else if (info.status === 'connected') { col = c.warn; label = age === null ? 'Live, waiting for the first update from your VPS' : `Live, last update ${age < 120 ? `${age}s` : `${Math.round(age / 60)} min`} ago`; }
+  return (
+    <View style={[{ flexDirection: 'row', alignItems: 'center', marginBottom: space.m }, style]} accessibilityLabel={label}>
+      <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: col, marginRight: 6 }} />
+      <Text style={{ color: col, fontSize: 12, fontWeight: '600' }}>{label}</Text>
+    </View>
   );
 }

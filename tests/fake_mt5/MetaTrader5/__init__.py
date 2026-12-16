@@ -1,5 +1,5 @@
 """Stand-in for the MetaTrader5 package (tests only). Server clock = UTC+2."""
-import time
+import json, os, time
 from collections import namedtuple
 OFF = 2 * 3600
 A = namedtuple("A", "login server company name currency leverage balance equity margin margin_free profit trade_mode")
@@ -24,5 +24,12 @@ def history_deals_get(a, b):
             D(3, 13, 500, t0 + 2400, (t0 + 2400) * 1000, 1, 1, 0, "XAUUSD", 0.2, 2652.0, 0, 0, 0, 40.0, 0, 0, 0, ""),
             D(4, 0, 0, t0 - 86400, (t0 - 86400) * 1000, 2, 0, 0, "", 0, 0, 0, 0, 0, 100000.0, 0, 0, 0, "deposit"),
             D(5, 15, 600, t0 + 100, (t0 + 100) * 1000, 1, 0, 912345, "NAS100", 1.0, 21000.0, 0, 0, 0, 0, 0, 0, 3, "NTDR")]
+    if _closed():   # FAKE_MT5_STATE file says position 600 was closed
+        rows.append(D(6, 16, 600, _now + 5, (_now + 5) * 1000, 0, 1, 912345, "NAS100", 1.0, 21010.0, 0, 0, 0, -10.0, 0, 0, 4, "NTDR close"))
     return [r for r in rows if a <= r.time <= b]
-def positions_get(): return [P(600, _now - 3500, 1, 912345, "NAS100", 1.0, 21000.0, 20990.0, 21030.0, 20950.0, 0, 10.0, "NTDR")]
+def _closed():
+    f = os.environ.get("FAKE_MT5_STATE")
+    return bool(f and os.path.exists(f) and json.load(open(f)).get("closed"))
+def positions_get():
+    if _closed(): return []
+    return [P(600, _now - 3500, 1, 912345, "NAS100", 1.0, 21000.0, 20990.0, 21030.0, 20950.0, 0, 10.0, "NTDR")]

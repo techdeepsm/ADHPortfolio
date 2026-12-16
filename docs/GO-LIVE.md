@@ -64,7 +64,19 @@ MT5 terminals on the VPS ──> collector (Python, read-only) ──> Supabase 
     ```
 13. Pull down to refresh. Home should show your real accounts as Online, and System health should show each VPS.
 
+## Real time
+Once the collector runs and you're signed in, Home and Accounts show a green **Live · now** line. While the app
+is on screen, equity, open P/L and open positions update about every second, and a closed trade shows up in
+Latest trades within a couple of seconds. The collector only sends these live figures while the app is open
+(it checks every 10 seconds), so the first live update can take up to 10 seconds after you open the app.
+Nothing to switch on: it's on by default (`"live": true` in `config.json`).
+
+If the line turns amber ("last update ... ago"), the collector on that VPS has stopped or lost its connection;
+the app keeps refreshing from the database every 30 seconds.
+
 ## If something looks wrong
 - An account shows Offline: its MT5 terminal is closed or the collector is not running on that VPS.
 - A strategy shows as "Magic N": add it to `strategies_map.json` or a registry, or rename it in the app.
+- The live line stays amber: check that `START_COLLECTOR.bat` is running and that `logs\collector.log`
+  says "app open: live figures on" a few seconds after you open the app.
 - Times look off by hours: set `default_server_gmt_offset_h` in `config.json` to the broker's server offset.

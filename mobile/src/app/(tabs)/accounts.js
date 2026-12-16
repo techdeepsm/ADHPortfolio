@@ -7,7 +7,7 @@ import { accountStats, isRealMoney } from '../../lib/derive.js';
 import { healthSummary } from '../../lib/health.js';
 import { money } from '../../lib/format.js';
 import { space, useTheme } from '../../ui/theme.js';
-import { Card, Chips, Empty, Pnl, SampleBanner, Screen, T } from '../../ui/kit.js';
+import { Card, Chips, Empty, Pnl, SampleBanner, Screen, LiveBadge, T } from '../../ui/kit.js';
 import { AccountCard } from '../../ui/rows.js';
 
 export default function Accounts() {
@@ -36,6 +36,7 @@ export default function Accounts() {
   return (
     <Screen title="Accounts" subtitle={`${d.list.length} connected`} refreshing={v.loading} onRefresh={v.reload}>
       {v.mode === 'sample' ? <SampleBanner onPress={() => router.push('/connect')} /> : null}
+      <LiveBadge mode={v.mode} info={v.liveInfo} />
       <Card style={{ marginBottom: space.l }}>
         <T v="caption">Total equity, real money</T>
         <T v="big" style={{ marginTop: 4 }}>{money(d.equity)}</T>
